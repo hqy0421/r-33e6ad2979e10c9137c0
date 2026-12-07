@@ -98,6 +98,29 @@ try {
     return true;
   }), 'teacher confirmation flows to the student exercise');
   await until(() => page.evaluate(() => !document.querySelector('#student').hidden), 'practice view');
+  await until(() => page.evaluate(() =>
+    document.querySelectorAll('#student-player .beats .beat').length === 4 &&
+    document.querySelectorAll('#contrast-player .beats .beat').length === 4), 'four paired key beats on both players');
+  const aligned = await page.evaluate(() => {
+    const readout = (selector) => document.querySelector(selector + ' output').textContent;
+    const studentBeat = document.querySelector('#student-player .beats .beat:nth-child(2)');
+    const contrastBeat = document.querySelector('#contrast-player .beats .beat:nth-child(2)');
+    const pairedFrame = contrastBeat.title.match(/帧 (\d+)/)[1];
+    studentBeat.click();
+    return {
+      pairedFrame,
+      studentFrame: readout('#student-player').split('/')[0],
+      contrastFrame: readout('#contrast-player').split('/')[0],
+    };
+  });
+  assert.equal(aligned.studentFrame, '7');
+  assert.equal(aligned.contrastFrame, aligned.pairedFrame);
+  await page.evaluate(() => document.querySelector('#contrast-player .beats .beat:nth-child(3)').click());
+  await until(() => page.evaluate(() => {
+    const student = document.querySelector('#student-player output').textContent.split('/')[0];
+    const contrast = document.querySelector('#contrast-player output').textContent.split('/')[0];
+    return student === '13' && contrast === '13';
+  }), 'clicking a reference beat jumps the student clip to its paired original frame');
   await page.evaluate(() => {
     [...document.querySelectorAll('#answers button')].find(item => item.textContent === '开翼').click();
   });

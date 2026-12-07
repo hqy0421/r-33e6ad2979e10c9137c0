@@ -3,6 +3,7 @@
 import hashlib
 import json
 
+from stagevocab.matching.alignment import alignment
 from stagevocab.motion import phases
 
 
@@ -28,11 +29,13 @@ class PracticeRoom:
         choices = sorted([target, top_rival, *other[:1]], key=lambda word:
                          hashlib.sha256(f"{review_id}/{word['id']}".encode()).digest())
         contrast = self.suggestions.contrast(target["id"], top_rival["id"])
+        target_exemplar = self.library.exemplar(target["id"])
         data = {
             "review_id": review_id, "clip_id": review["clip_id"], "answer": target,
             "segments": [part.record() for part in phases(source)],
             "choices": [{"id": word["id"], "label": word["label"]} for word in choices],
             "contrast": contrast,
+            "alignment": alignment(source, target_exemplar),
         }
         with self.library.write() as db:
             db.execute("INSERT OR IGNORE INTO exercises (review_id, data) VALUES (?, ?)",
@@ -53,6 +56,8 @@ class PracticeRoom:
             "id": exercise_id, "clip_id": data["clip_id"], "choices": data["choices"],
             "segments": [{key: part[key] for key in ("name", "start", "stop")}
                          for part in data["segments"]],
+            "alignment": data.get("alignment"),
+            "answer_word": data["answer"]["id"],
         }
 
     def list(self):

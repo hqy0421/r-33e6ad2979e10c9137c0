@@ -11,6 +11,7 @@ from .motion import parse_clip, phases
 from .practice import PracticeRoom
 from .review import ReviewDesk
 from .suggest import Suggestions
+from .matching.alignment import aligned_position, alignment
 from stagevocab.teaching.desk import Document, TeachingDesk
 from stagevocab.teaching.lessons import StaleOutline
 
@@ -35,9 +36,19 @@ class Studio:
         self.teaching = TeachingDesk(self.library)
 
     def inspect(self, clip):
-        return {"clip": clip.record(), "id": clip.identity,
+        ranking = self.suggestions.for_clip(clip)
+        exemplar = self.library.exemplar(ranking[0]["word"]["id"]) if ranking else None
+        data = {"clip": clip.record(), "id": clip.identity,
                 "phases": [part.record() for part in phases(clip)],
-                "ranking": self.suggestions.for_clip(clip)}
+                "ranking": ranking}
+        if exemplar is not None:
+            data["alignment"] = alignment(clip, exemplar)
+        return data
+
+    def exemplar_alignment(self, clip_id, word_id):
+        if word_id not in self.library.vocabulary():
+            raise ValueError("请选择词库中的一个词义")
+        return alignment(self.library.get(clip_id), self.library.exemplar(word_id))
 
     def route(self, method, path, query, data):
         if path.startswith("/api/classroom/"):
@@ -65,6 +76,11 @@ class Studio:
                     return self.library.sample(key)
                 if group == "exercises":
                     return self.practice.get(int(key))
+            if len(bits) == 4 and bits[:2] == ["api", "clips"] and bits[3] == "alignment":
+                word_id = query.get("word", [None])[0]
+                if not isinstance(word_id, str):
+                    raise ValueError("对齐需要一个候选词义")
+                return self.exemplar_alignment(bits[2], word_id)
         if method == "POST":
             if path == "/api/clips":
                 clip = parse_clip(data)
@@ -76,6 +92,14 @@ class Studio:
                 return self.reviews.confirm(clip_id, data.get("word_id"), data.get("rationale", ""))
             if path == "/api/exercises":
                 return self.practice.create(positive_int(data.get("review_id")))
+            if len(bits) == 4 and bits[:2] == ["api", "clips"] and bits[3] == "locate":
+                word_id = data.get("word_id")
+                if not isinstance(word_id, str):
+                    raise ValueError("对齐需要一个候选词义")
+                guide = self.exemplar_alignment(bits[2], word_id)
+                side = data.get("side")
+                frame = aligned_position(guide, side, data.get("frame"))
+                return {"side": side, "frame": frame}
             if len(bits) == 4 and bits[:2] == ["api", "exercises"] and bits[3] == "answer":
                 choice = data.get("choice")
                 if not isinstance(choice, str):

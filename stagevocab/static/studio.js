@@ -78,9 +78,28 @@ class Player {
     this.controls = node("div");
     this.controls.className = "controls";
     this.controls.append(this.play, this.slider, this.readout);
+    this.beats = node("div");
+    this.beats.className = "beats";
+    this.beats.setAttribute("role", "group");
+    this.beats.setAttribute("aria-label", label + "关键拍，点击定位到另一侧对应时刻");
+    this.beatNote = node("p");
+    this.beatNote.className = "beat-note";
     this.mount = byId(container);
     this.mount.hidden = true;
-    this.mount.append(this.canvas, this.controls);
+    this.mount.append(this.canvas, this.controls, this.beats, this.beatNote);
+    this.partner = null;
+    this.alignment = null;
+    this.side = "";
+  }
+
+  link(partner, side) {
+    this.partner = partner;
+    this.side = side;
+  }
+
+  setAlignment(guide) {
+    this.alignment = guide;
+    this.renderBeats();
   }
 
   load(clip) {
@@ -100,6 +119,55 @@ class Player {
                                180 + (y - (top + bottom) / 2) * scale];
     this.mount.hidden = false;
     this.seek(0);
+    this.renderBeats();
+  }
+
+  renderBeats() {
+    this.beats.replaceChildren();
+    this.beatNote.textContent = "";
+    const guide = this.alignment;
+    if (!guide || !this.frames) return;
+    const records = guide.beats.map((beat) => beat[this.side]);
+    const last = this.frames.length - 1;
+    records.forEach((point, order) => {
+      const mark = node("button");
+      mark.type = "button";
+      mark.className = "beat";
+      mark.style.left = (100 * point.frame / Math.max(1, last)) + "%";
+      mark.textContent = guide.beats[order].label;
+      mark.title = "帧 " + (point.frame + 1) + " · " + point.at + " ms";
+      mark.setAttribute("aria-label",
+        guide.beats[order].label + "，帧 " + (point.frame + 1) + "，点击定位另一侧");
+      mark.addEventListener("click", () => this.jumpAcross(point.frame));
+      this.beats.append(mark);
+    });
+    this.beatNote.textContent = "点拍点或画面可跳到另一侧同一关键拍；两侧仍按各自原速度播放。";
+  }
+
+  locatePartner(index) {
+    const guide = this.alignment;
+    if (!guide) return null;
+    const anchors = guide[this.side + "_anchors"];
+    const otherSide = this.side === "source" ? "reference" : "source";
+    const otherAnchors = guide[otherSide + "_anchors"];
+    let beat = 0;
+    while (beat < anchors.length - 2 && index > anchors[beat + 1]) beat += 1;
+    const lo = anchors[beat];
+    const hi = anchors[beat + 1];
+    const ratio = hi === lo ? 0 : Math.min(1, Math.max(0, (index - lo) / (hi - lo)));
+    const targetLo = otherAnchors[beat];
+    const targetHi = otherAnchors[beat + 1];
+    return Math.min(targetHi, targetLo + Math.round((targetHi - targetLo) * ratio));
+  }
+
+  jumpAcross(index) {
+    if (!this.partner) return;
+    const target = this.locatePartner(index);
+    if (target === null) return;
+    this.pause();
+    this.seek(index);
+    this.partner.pause();
+    this.partner.seek(target);
   }
 
   segment(start, stop) {
@@ -168,6 +236,15 @@ class Player {
 const source = new Player("source-player", "源片");
 const reference = new Player("reference-player", "参考片");
 const student = new Player("student-player", "练习片");
+const contrastPlayer = new Player("contrast-player", "对照参考片");
+source.link(reference, "source");
+reference.link(source, "reference");
+student.link(contrastPlayer, "source");
+contrastPlayer.link(student, "reference");
+source.canvas.addEventListener("click", () => source.jumpAcross(source.index));
+reference.canvas.addEventListener("click", () => reference.jumpAcross(reference.index));
+student.canvas.addEventListener("click", () => student.jumpAcross(student.index));
+contrastPlayer.canvas.addEventListener("click", () => contrastPlayer.jumpAcross(contrastPlayer.index));
 
 function sections(container, rows, player) {
   byId(container).replaceChildren(...rows.map(({ name, start, stop }) =>
@@ -180,6 +257,12 @@ async function showCandidate() {
   const clip = await api("/exemplars/" + row.word.id);
   if (row.word.id !== byId("candidate").value) return showCandidate();
   reference.load(clip);
+  const headId = state.current.ranking[0]?.word.id;
+  const guide = row.word.id === headId && state.current.alignment
+    ? state.current.alignment
+    : await api("/clips/" + state.current.id + "/alignment?word=" + row.word.id);
+  source.setAlignment(guide);
+  reference.setAlignment(guide);
   put("meaning", row.word.label + " · " + row.word.meaning + "。" + row.word.cue);
   byId("evidence").replaceChildren(...row.evidence.map((detail) =>
     button(detail.phase + " · " + detail.label + " · 源片 " + detail.actual + " / 参考 " +
@@ -206,7 +289,7 @@ async function inspect(id, title, note = "") {
 }
 
 function view(which) {
-  [source, reference, student].forEach((player) => player.pause());
+  [source, reference, student, contrastPlayer].forEach((player) => player.pause());
   for (const name of ["teacher", "student"]) {
     byId(name).hidden = name !== which;
     byId(name + "-tab").setAttribute("aria-pressed", String(name === which));
@@ -249,6 +332,18 @@ async function openExercise(id) {
   state.exercise = exercise;
   byId("exercise-list").value = exercise.id;
   sections("segments", exercise.segments, student);
+  if (exercise.alignment) {
+    const exemplar = await api("/exemplars/" + exercise.answer_word);
+    contrastPlayer.load(exemplar);
+    student.setAlignment(exercise.alignment);
+    contrastPlayer.setAlignment(exercise.alignment);
+    put("contrast-title", "与正确词义同拍的参考片，两侧各自原速播放。点任一侧画面或拍点可跳到另一侧对应时刻。");
+  } else {
+    student.setAlignment(null);
+    contrastPlayer.setAlignment(null);
+    contrastPlayer.mount.hidden = true;
+    put("contrast-title", "此练习生成于拍点对齐功能上线前，暂无同拍参考。");
+  }
   byId("answers").replaceChildren(...exercise.choices.map((choice) =>
     button(choice.label, () => run(async () => {
       const result = await api("/exercises/" + state.exercise.id + "/answer", { choice: choice.id });
@@ -308,6 +403,6 @@ run(async () => {
 });
 
 byId("classroom-open").addEventListener("click", () => {
-  source.pause(); reference.pause(); student.pause();
+  source.pause(); reference.pause(); student.pause(); contrastPlayer.pause();
   showClassroom(byId("classroom-desk"),state.current?.id);
 });
